@@ -8,11 +8,11 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="description" content="从浪峰俯冲，贴浪壁切回，穿出日光照亮的浪管。原生 3D 大浪冲浪游戏，支持触屏和键盘。">
 <meta name="application-name" content="SURGE">
-<meta name="game-release" content="6.0">
+<meta name="game-release" content="7.0">
 <meta property="og:type" content="website">
 <meta property="og:title" content="逐浪 · SURGE | Big Wave Surfing">
 <meta property="og:description" content="在巨浪中寻找出路。打开即玩，支持手机和电脑。 Ride the barrel on mobile or desktop.">
-<meta property="og:image" content="https://cptm511.github.io/surge/cover.jpg?v=6">
+<meta property="og:image" content="https://cptm511.github.io/surge/cover.jpg?v=7">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="A surfer carving inside a sunlit turquoise wave in SURGE">
@@ -730,6 +730,7 @@ function trackStance(g,dt,intent=g.steer){
 }
 const gravity=9.81;
 function rideStep(g,input,dt,event){
+  if(g.fall){stepFall(g,dt,event);return}
   g.clock+=dt;g.age+=dt;
   const t=g.clock,w=g.mode===2,zen=g.mode===1,prevH=g.h;
   const targetH=w?52+40*smooth(0,110,g.age):zen?16+2.9*sin(g.age*.15):12+25*smooth(4,110,g.age);
@@ -772,10 +773,13 @@ function rideStep(g,input,dt,event){
   const normalGravity=-gravity*(along[1]*-sin(arc)+across[1]*cos(arc));
   const inertia=1/max(1,scale*.84);
   const engaged=clamp(g.steer<0?g.port:g.starboard);
-  const gripFactor=(.53+.47*g.wet)*(.948+.089*engaged);
+  // The advancing bore overtakes the tail before the centre. Aerated water
+  // unloads the fins. A low stance reduces the exposed area.
+  const foamDrag=clamp(g.whitewater)*smooth(.208,-.157,g.gap/g.h)*(.66+.34*smooth(.19,.7,g.r))*(1-.29*g.duck);
+  const gripFactor=(.53+.47*g.wet)*(.948+.089*engaged)*(1-.29*foamDrag);
   const edge=clamp((.64+.36*plane)*(.78+.22*bed)*gripFactor,.32,1.15);
   const fin=tailForce(g,dt,plane,selfSpeed);
-  const yaw=(3.41*Math.tan(g.bank)*edge*(1+.10*g.duck)+.089*tilt
+  const yaw=(3.41*Math.tan(g.bank)*edge*(1+.10*g.duck)+.089*tilt+foamDrag*(.16-.35*g.bank)
       -g.heading*(1.68+.29*g.duck)+clamp(.022*g.finMoment,-.34,.34))*inertia;
   const lastHeading=g.heading;
   g.yawRate=approach(g.yawRate,yaw,15+3*g.duck,dt);
@@ -796,7 +800,7 @@ function rideStep(g,input,dt,event){
     *selfSpeed*selfSpeed*(.68+.32*g.wet);
   const sideslipLoss=abs(sideAccel*sin(g.slip))*(.39+.62*g.skid)+.068*abs(fin)*g.skid;
   const thrust=g.drive*6.98*power*(.12+.88*g.wet)*(1-g.duck*.78)*(1-.61*g.skid)*clamp(.44+.55*bed+.21*abs(g.bank),.4,1.18);
-  const accel=-gravity*vel[1]+flow-drag-sideslipLoss+thrust;
+  const accel=-gravity*vel[1]+flow-drag-sideslipLoss+thrust-foamDrag*(.62+.018*selfSpeed*selfSpeed);
   g.longAccel=approach(g.longAccel,accel,6,dt);
   g.speed=clamp(g.speed+dt*accel,1.2,21*scale);
   g.topSpeed=max(g.topSpeed,g.speed);
@@ -849,19 +853,158 @@ function rideStep(g,input,dt,event){
   let reason=r2<.015?'越过浪峰':r2>.84?'滑出浪壁':selfSpeed<4.6?'失去滑行速度':g.gap<-.155*g.h?'被白浪吞没':'';
   g.bad=reason?g.bad+dt:max(0,g.bad-dt*1.8);
   if(g.bad>.25||r2<-.009||r2>.94||g.gap<-.24*g.h){
-    if(zen){
-      
-      g.tubeRun=0;g.inTube=false;g.gap=g.h*.99;g.speed=11.7*scale;g.heading=.11;g.followYaw=.11;g.bad=0;g.threat=0;
-      g.rollRate=g.slip=g.bank=g.yawRate=g.steer=g.slam=g.drift=g.bodyRoll=g.rotation=g.bodyPitch=g.sideForce=0;
-      g.port=g.starboard=.42;g.wet=g.load=1;g.railTorque=g.balance=0;
-      g.vent.fill(0);g.finWet.fill(0);g.finGrip=1;
-      g.finMoment=g.skid=g.spring=g.coil=g.drive=g.susp=g.suspV=0;
-      g.pumpTime=g.pump=g.kick=g.eyeLift=g.camRoll=g.longAccel=g.hitSide=g.hitStrength=0;
-      g.hitTime=-10;g.bowL=g.bowR=0;g.gaze=g.lead=g.hips=g.recovery=g.reach=g.whitewater=g.surge=0;
-      place(g,.32);resetWake(g);g.bubble=1;event('重新入浪')
-    }else g.reason=reason||'失去平衡';
+    beginFall(g,reason||'失去平衡',vel);
+    if(!zen)g.reason=g.fall.cause;
   }
   g.bubble=max(0,g.bubble-dt*1.2);savePath(g);
+}
+
+// The same frame follows the centre of the rider even after the feet release.
+// Orientations use the board's side/up/forward basis. Angular velocities and
+// all forces are world-space. Integrating both bodies here also drives replays.
+function inFrame(b,v){return mad(mad(mul(b.side,v[0]),b.deckUp,v[1]),b.forward,v[2])}
+function pointOn(b,v){return add(b.p,inFrame(b,v))}
+function localPoint(b,p){
+  const v=sub(p,b.p);return [dot(v,b.side),dot(v,b.deckUp),dot(v,b.forward)]
+}
+function spinFrame(b,dt){
+  const k=hypot(...b.spin)*dt;
+  if(k<1e-9)return;
+  const n=unit(b.spin),a=cos(k),s=sin(k);
+  const rotate=v=>mad(mad(mul(v,a),cross(n,v),s),n,(1-a)*dot(n,v));
+  b.deckUp=unit(rotate(b.deckUp));b.side=unit(cross(rotate(b.forward),b.deckUp));
+  b.forward=cross(b.deckUp,b.side)
+}
+function beginFall(g,cause,vel){
+  const frame=boardFrame(g),{p,side,deckUp,forward}=frame;
+  const trapped=cause==='被白浪吞没',high=cause==='越过浪峰';
+  const k=clamp(sqrt(g.h/12),1,2.4);
+  const crush=clamp(.23*g.slam+.37*g.whitewater+.29*g.surge+(trapped?.62:0),0,1.25);
+  const direction=high?-1:trapped?1:g.heading<0?-1:1;
+  const v=mad(mul(vel,g.speed),deckUp,clamp(g.lift,-2,1));
+  const rigid=(p,v,spin)=>({p,v,spin,side,deckUp,forward});
+  const omega=mul(forward,direction*(1.74+crush*1.89)+.22*g.rollRate);
+  const off=mad(mul(side,direction*(1.28+crush*1.59)),forward,.69+.78*crush);
+  const man=rigid(mad(p,deckUp,.74),mad(add(v,off),UP,-.15-1.36*crush),
+    mad(omega,side,-1.36-1.29*crush));
+  const board=rigid(p,mad(mad(v,off,-.52),deckUp,.67+.61*crush),
+    mad(mul(omega,-1.66),side,1.68+1.51*abs(g.slip)));
+  g.fall={man,board,time:0,k,crush,direction,cause,detached:0,power:0,
+    dip:0,depth:0,slack:1,load:0,entry:0,wash:0,hitAt:-1,foam:0,roll:0,impact:0,
+    span:trapped?2.84+.16*crush:2.06+.26*crush};
+  g.inTube=false;
+}
+function bodyFrame(f){
+  return {...f.man,p:mad(f.man.p,f.man.deckUp,-.74)}
+}
+function fallAnkle(f){
+  const a=f.detached,t=f.time;
+  return [-.048-.11*a,.143+(.14+.063*sin(4.4*t))*a,-.496-.093*a]
+}
+function fallLevel(g,p){
+  const d=-p[2],w=waveAt(g,p[0],d);
+  const rise=clamp(-w[1],0,2.1);
+  return {height:w[0]+chopAt(g,p[0],d),normal:unit([rise,1,0])}
+}
+const bodyProbes=[[0,.31,.08],[0,-.27,-.1]];
+const looseBoardProbes=[[0,0,.96],[0,0,-.86],[-.194,0,0],[.194,0,0]];
+function stepFall(g,dt,event){
+  const f=g.fall;if(!f||f.done)return;
+  const {man,board,k,crush,direction}=f;
+  const t=f.time+=dt;
+  g.clock+=dt;
+  const phase=t*(3.41+.41*crush)/sqrt(k);
+  const peel=clamp(g.peelRate,7,37);
+  const breakAge=smooth(.09,-.27,g.gap/g.h);
+  const pressure=clamp(.56*crush+.316*breakAge+.23*lipPressure(g,0),0,1.24);
+  f.detached=smooth(.005,.39,t);
+  // Sample the surface at the two rails, bow and stern. An immersed end
+  // feels much more drag than an exposed one and can pitch the board over.
+  let impulse=0;
+  for(const b of [man,board]){
+    const rider=b===man;
+    const probes=rider?bodyProbes:looseBoardProbes;
+    let acceleration=[0,-gravity,0],torque=[0,0,0],wet=0;
+    for(const probe of probes){
+      const arm=inFrame(b,probe),point=add(b.p,arm);
+      const {height,normal}=fallLevel(g,point);
+      const depth=(height-point[1])*normal[1];
+      const submersion=rider?smooth(-.23,.29,depth):smooth(-.05,.06,depth);
+      const mist=smooth(.0,.23,t)*pressure*(rider?.96:.44)*(1-smooth(.06,1.42,point[1]-height));
+      const coverage=max(submersion,mist);
+      const flow=[k*((rider?1.17:.67)+pressure*(1.76*cos(phase)+.59)-.77*depth),
+        -(.33+2.76*pressure)*k*cos(phase*.91)-1.08*pressure,
+        -(.097+.136*pressure)*peel+1.14*sin(phase+point[0]*.37)];
+      const dv=sub(flow,add(b.v,cross(b.spin,arm)));
+      const speed=hypot(...dv);
+      const drag=coverage*min(7.9,(rider?.95:.68)+speed*(rider?.273:.203));
+      let force=mul(dv,drag);
+      // A closed cell board resurfaces well before a nearly neutral swimmer.
+      const lift=submersion*(rider?10.56:27.9);
+      force=mad(force,UP,lift);
+      if(!rider)force=mad(force,normal,submersion*clamp(dot(dv,normal),0,4)*3.63);
+      if(rider)impulse=max(impulse,coverage*max(0,dot(dv,normal)));
+      acceleration=mad(acceleration,force,1/probes.length);
+      torque=mad(torque,cross(arm,force),1/probes.length);
+      wet+=coverage/probes.length
+    }
+    const drive=exp(-1.83*t)*crush;
+    acceleration[0]+=(rider?1:-1)*direction*drive*7.2;
+    acceleration[1]-=(rider?1:.26)*(14*drive+pressure*5.8*exp(-.73*t));
+    b.v=mad(b.v,acceleration,dt);
+    b.spin=mad(b.spin,torque,dt*(rider?3.23:1.97));
+    const swirl=mul([-.76-.66*pressure,.35*sin(phase),-direction*(1.12+1.37*pressure)],rider?1:.58);
+    b.spin=blend(b.spin,swirl,1-exp(-dt*(.33+wet*1.68)));
+    b.spin=mul(b.spin,min(1,8/max(.01,hypot(...b.spin))));
+    b.wet=wet
+  }
+  // Tension at the ankle and leash plug, with no compressive force.
+  // Elastic extension is limited by a final mass-weighted projection.
+  const ankle=pointOn(bodyFrame(f),fallAnkle(f)),plug=pointOn(board,[0,.066,-1.051]);
+  const rope=sub(plug,ankle),len=hypot(...rope),normal=unit(rope),rest=2.47;
+  const relative=dot(sub(board.v,man.v),normal);
+  const tension=clamp((len-rest)*366+max(0,relative)*15,0,245)*smooth(rest-.035,rest+.017,len);
+  f.load=tension;f.slack=clamp(1-len/rest);
+  const delta=mul(normal,tension*dt);
+  man.v=mad(man.v,delta,.106);board.v=mad(board.v,delta,-.894);
+  board.spin=mad(board.spin,cross(sub(plug,board.p),delta),-.77);
+  man.spin=mad(man.spin,cross(sub(ankle,man.p),delta),.22);
+  if(len>rest+.38){
+    man.p=mad(man.p,normal,.106*(len-rest-.38));
+    board.p=mad(board.p,normal,-.894*(len-rest-.38))
+  }
+  for(const b of [man,board]){
+    b.p=mad(b.p,b.v,dt);spinFrame(b,dt)
+  }
+  const ds=-man.p[2];man.p[2]=0;board.p[2]+=ds;
+  g.dist+=ds;g.wave+=ds/g.h;g.windPhase+=ds/sqrt(g.h/12);
+  g.gap+=ds-dt*peel;
+  const water=fallLevel(g,man.p);
+  f.depth=(water.height-man.p[1])*water.normal[1];
+  f.impact=max(f.impact*exp(-dt*6.8),clamp(impulse/7.3));
+  if(f.hitAt<0&&(man.wet>.38||f.depth>-.01||t>.69))f.hitAt=t;
+  const splashAge=f.hitAt<0?0:t-f.hitAt;
+  f.power=pressure;
+  f.entry=smooth(0,.15,splashAge)*(1-smooth(.16,.81,splashAge));
+  f.wash=approach(f.wash,clamp(.48*man.wet+.54*f.entry+.37*pressure+.23*f.impact),8,dt);
+  f.roll+=dt*(.59*man.spin[2]+.26*man.spin[0]);
+  f.dip=smooth(.013,.61-.13*pressure,splashAge+.052*clamp(f.depth));
+  f.foam=clamp(.96*f.entry+.47*f.impact+f.wash*.39);
+  if(t>=f.span){
+    f.done=true;
+    if(g.mode===1)recoverRide(g,event)
+  }
+}
+function recoverRide(g,event){
+  g.fall=null;g.reason='';g.spray=0;g.risk='';g.shake=0;g.camRoll=0;
+  g.tubeRun=0;g.inTube=false;g.gap=g.h*.99;g.speed=11.7*sqrt(g.h/12);g.heading=.11;g.followYaw=.11;g.bad=0;g.threat=0;
+  g.rollRate=g.slip=g.bank=g.yawRate=g.steer=g.slam=g.drift=g.bodyRoll=g.rotation=g.bodyPitch=g.sideForce=0;
+  g.port=g.starboard=.42;g.wet=g.load=1;g.railTorque=g.balance=0;
+  g.vent.fill(0);g.finWet.fill(0);g.finGrip=1;
+  g.finMoment=g.skid=g.spring=g.coil=g.drive=g.susp=g.suspV=0;
+  g.pumpTime=g.pump=g.kick=g.eyeLift=g.camRoll=g.longAccel=g.hitSide=g.hitStrength=0;
+  g.hitTime=-10;g.bowL=g.bowR=0;g.gaze=g.lead=g.hips=g.recovery=g.reach=g.whitewater=g.surge=0;
+  place(g,.32);resetWake(g);g.bubble=1;event('重新入浪')
 }
 
 </script>
@@ -874,8 +1017,10 @@ precision highp int;
 uniform mat4 vp;
 uniform vec3 eye,forward,right,up,sun;
 uniform float wavePhase,windPhase;
+uniform vec4 immersion; // fall age, lens submersion, aeration, optical depth
+uniform vec4 torrent; // centre of mass, breaker intensity
 uniform vec4 hydro; // rail spray, slip angle, impact, normal load
-uniform sampler2D slopeMap;
+uniform sampler2D slopeMap,focusMap;
 uniform highp sampler2DShadow riderDepth;
 uniform mat4 lightVP;
 uniform float caster;
@@ -912,6 +1057,18 @@ float fb(vec2 p){
   return .52*noise2(p)+.27*noise2(m*p)+.14*noise2(m*m*p)+.07*noise2(m*m*m*p);
 }
 float hash(vec2 p){vec3 h=fract(p.xyx*vec3(.1031,.1030,.0973));h+=dot(h,h.yzx+33.33);return fract((h.x+h.y)*h.z);}
+// Estimate whether a ray leaves through the opening or meets the rolling
+// roof. Projection is in sections of the swell, so the shadow travels with
+// the peel and keeps its parallax when the camera moves.
+float skylight(vec2 place,float q,vec3 dir){
+  float z=max(.0,.96-q),ahead=max(.11,-dir.z);
+  vec2 e=place+dir.xy*(z/ahead);
+  float hood=.034*sin(8.1*e.x+1.43*T)+.023*cos(14.1*e.x-.98*T);
+  vec2 r=(e-vec2(.464,.469+hood))*vec2(1.94,1.887);
+  float exitLight=(1.-ss(.58,1.14,dot(r,r)))*ss(-.04,.38,-dir.z);
+  float open=ss(.31,1.39,q);
+  return mix(exitLight,1.,open);
+}
 vec3 fieldRay(vec2 p){return normalize(forward+(right*p.x*lensInfo.y+up*p.y)*lensInfo.x);}
 vec3 skyBasic(vec3 d){
   float v=max(0.,d.y);
@@ -1127,7 +1284,7 @@ void main(){
   }
   // Depress the free surface under the running patch. The displaced water
   // piles up in two unequal diverging ridges that flatten behind the tail.
-  if(u>0. && u<.96 && d<1.21 && d>-8.15){
+  if(immersion.x==0. && u>0. && u<.96 && d<1.21 && d>-8.15){
     vec4 board=trailAt(-d);
     float lateral=xy.x-board.x;
     float spray=mix(board.z,board.w,ss(-.09,.09,lateral));
@@ -1193,60 +1350,78 @@ void main(){
   vec2 capUV=mat2(.82,.572,-.572,.82)*(field*vec2(.94,.85)+vec2(.39,-.61)*T);
   vec4 bubble=texture(frothMap,capUV*vec2(.125,.099)+warp*.032);
   vec2 choplet=texture(slopeMap,capUV*.91+wind*.011).ba-.5;
-  vec2 rip=wind+.77*choplet+.27*(bubble.ba-.5)+nv(st2*vec2(6.,21.))*.37+nv(st*vec2(22.,39.)-T*.35)*.26;
-  float bump=(.149+.154*sea+.112*sheet+.073*blown)*(.64+.63*breath);
+  vec4 fine=texture(focusMap,(band+vec2(-.26,.43)*T)*.263+wind*.009);
+  vec2 rip=wind+.64*choplet+.134*(bubble.ba-.5)+.32*(fine.ba-.5);
+  vec4 lensWaves=texture(focusMap,band*vec2(.104,.076)+warp*.019+vec2(.026,.011)*T);
+  float focus=.72*lensWaves.r+.48*lensWaves.g+.38*fine.g;
+  float strain=ss(.21,.91,u)*(1.-ss(1.84,2.43,u));
+  // Capillaries lengthen along the face. Dampen the distant normals once
+  // the short wavelengths have fallen below the pixel footprint.
+  rip*=vec2(1.-.34*strain,1.+.072*strain)*(1.-.43*ss(23.,116.,dist));
+  float bump=(.147+.152*sea+.115*sheet+.071*blown)*(.63+.65*breath);
   vec3 meshN=normalize(cross(dFdx(position),dFdy(position)));
   if(dot(meshN,ray)>0.)meshN=-meshN;
   vec3 base=normalize(macroNormal);
   if(dot(base,ray)>0.)base=-base;
-  vec3 nor=normalize(mix(base,meshN,sat(.114+.563*sea+.145*sheet+.146*blown)));
+  vec3 nor=normalize(mix(base,meshN,sat(.07+.48*sea+.19*sheet+.156*blown)));
   vec3 tangent=normalize(cross(vec3(0.,0.,-1.),nor));
   vec3 N=normalize(nor+(tangent*rip.y+vec3(0.,0.,1.)*rip.x)*bump);
   float facing=sat(dot(N,-ray));
-  float F=.023+.966*pow(1.-facing,4.26);
+  float F=.021+.976*pow(1.-facing,4.76);
   vec3 R=reflect(ray,N);
-  float sparkle=sat(dot(R,sun));
-  float glint=1.14*pow(sparkle,1920.)+.167*pow(sparkle,269.)+.027*pow(sparkle,28.);
-  float barrel=(1.-ss(.26,1.7,q))*(1.-ss(.47,1.03,x));
-  float rim=ss(.245,.952,h);
-  float through=ss(.18,.98,h+.21*(breath-.41)+.067*(veins-.5));
+  float barrel=(1.-ss(.31,1.73,q))*(1.-ss(.51,1.06,x));
+  float rim=ss(.245,.965,h);
+  float through=ss(.16,.993,h+.127*(breath-.43)+.047*(veins-.5));
   float glow=ss(-.39,.96,dot(ray,sun));
-  float rays=fbm(vec2(field.x*.46+field.y*.04+warp.x*.25+T*.17,field.y*.07-T*.15));
-  float sunlit=sat(.15+.68*through+.23*rays+.15*breath-.24*barrel+.17*glow);
-  vec3 deep=mix(vec3(.006,.091,.163),vec3(.011,.289,.351),sunlit);
-  deep=mix(deep,vec3(.013,.538,.527),through*(.72+.32*rays));
-  deep=mix(deep,vec3(.16,.729,.671),pow(through,3.)*(.38+.57*glow));
-  deep+=vec3(.07,.27,.278)*((breath-.5)*.54+(rays-.52)*.72+(veins-.43)*.33);
-  deep=mix(deep,vec3(.012,.213,.277)+vec3(.02,.072,.078)*(breath-.5),sea*.84);
-  deep+=vec3(.06,.117,.107)*sea*glow;
-  // Thin lips pass blue-green light. A deep trough absorbs it.
-  float thick=(.19+3.7*pow(1.-rim,1.29)+1.21*barrel*(1.-sheet))*(1.41-.75*rays+.77*(breath-.5));
-  vec3 transmit=exp(-vec3(1.44,.418,.334)*thick);
-  vec3 lightPath=mix(vec3(.008,.071,.126),vec3(.246,.903,.813),transmit);
-  deep=mix(deep,lightPath,(.49+.13*sheet)*(1.-sea));
-  deep+=vec3(.018,.082,.069)*rim*ss(.44,.92,rays);
-  deep*=1.-.20*barrel*(1.-rim);
-  vec3 reflected=skyBasic(R);
-  // Occlusion of sky reflections by the encircling curl.
-  float window=ss(.03,.51,q*.64+R.x*.53-R.y*.52+x*.64-.29);
-  float outside=ss(.0,.48,R.y+.045);
-  vec3 waveRefl=mix(vec3(.014,.13,.18),vec3(.1,.48,.49),sat(R.y*.48+breath*.77+.13));
-  reflected=mix(waveRefl,reflected,window*(.18+.82*outside));
-  reflected=mix(reflected,vec3(.396,.668,.704),ss(.69,.93,x)*barrel*.79);
-  float lightGap=ss(.08,.28,R.y+.33*(film-.5));
-  float pathLight=sat(.82*ss(.198,.73,q)+.31*x+.39*R.z+.26*R.x);
-  reflected+=vec3(.109,.123,.112)*lightGap*pathLight;
-  vec3 col=mix(deep,reflected,min(.91,F*.96));
-  col+=vec3(1.,.873,.635)*glint*(.03+1.76*window)*(.37+1.28*F);
-  // Light veins form on the moving surface at the intersection of two slope bands.
-  vec2 ca=texture(slopeMap,band*vec2(.142,.075)+.025*warp).rb;
-  float filament=pow(sat(1.-abs(ca.x+wind.y*.16-.472)*9.6),3.);
-  float prismatic=ss(.34,.76,rays+.065*wind.x)*through;
-  col+=vec3(.106,.332,.247)*filament*prismatic*(.18+.71*through);
-  col+=vec3(.08,.205,.196)*pow(sat(film+.13),5.)*(.5+rim);
-  // A moving shadow under the pitching lip, then light reflected off the face.
-  col*=1.-.19*ss(.01,.67,-R.x)*barrel*(1.-through);
-  col+=vec3(.035,.146,.139)*ss(.39,.89,rays+wind.y*.069)*ss(.12,.89,h);
+  vec2 place=vec2(x,h);
+  float beam=skylight(place+.032*warp+.01*wind,q,sun);
+  float backlight=sat(dot(ray,sun)*.78+.22);
+  float sunlit=beam*(.73+.27*backlight);
+  // A thin, flexing roof refracts broad bands into the denser wall.
+  vec2 lobeUV=vec2(field.x*.31+.075*field.y+uv.x*.078,field.y*.045);
+  float rays=n(lobeUV+.17*warp+vec2(.096,-.19)*T)*.61+.39*n(lobeUV*vec2(3.71,2.3)+.31*wind+.113*T);
+  float streakLight=.32*(breath-.5)+.29*(veins-.5)+.68*(rays-.49);
+  float lightDepth=(.105+3.32*pow(1.-rim,1.63)+.87*barrel*(1.-through))*
+    (1.17-.38*rays+.53*(breath-.5)+.13*wind.x)*(.84+.16*sqrt(H/12.));
+  lightDepth*=1.+.29*(1.-facing);
+  vec3 trans=exp(-vec3(1.86,.536,.365)*lightDepth);
+  vec3 scatter=mix(vec3(.004,.075,.123),vec3(.009,.235,.299),sunlit);
+  vec3 deep=scatter+vec3(.178,.627,.564)*trans*(.76+.29*glow+.33*streakLight);
+  deep+=vec3(.013,.153,.142)*(streakLight+.75*(focus-.31))*(.78+.37*through);
+  deep+=vec3(.024,.147,.113)*through*ss(.36,.82,rays+.4*(fine.r-.25));
+  deep=mix(deep,vec3(.004,.183,.234)+vec3(.027,.123,.145)*(breath-.4+.49*glow),sea*.84);
+  // The opposing curtain and dark roof are visible in the grazing
+  // reflection, and break into separate silver glints on small cross-seas.
+  float exitRay=skylight(place,q,R);
+  float outside=ss(-.009,.132,R.y);
+  float window=mix(.18+.82*outside,exitRay,barrel);
+  float bounce=sat(.27+.83*R.y+.36*R.x+.158*breath+.069*film);
+  vec3 internal=mix(vec3(.006,.083,.126),vec3(.108,.55,.554),bounce);
+  float whiteReturn=ss(.42,.86,R.x)*ss(-.28,.36,R.y)*barrel;
+  internal=mix(internal,vec3(.588,.755,.788),whiteReturn*(.49+.47*film));
+  vec3 reflected=mix(internal,skyBasic(R),window);
+  float mirrorSky=ss(-.028,.14,R.y)*ss(-.43,.34,R.x)*ss(-.93,-.041,R.z)*.46;
+  float mirrorLip=(1.-ss(.015,.077,abs(R.y+.48*R.x-.11+.034*warp.x)))*barrel*ss(-.52,.43,-R.z);
+  reflected+=vec3(.187,.261,.254)*mirrorSky+vec3(.227,.369,.347)*mirrorLip;
+  vec3 col=mix(deep,reflected,min(.958,F*1.04));
+  float scatterCone=sat(dot(R,sun));
+  float spread=ss(8.,67.,dist);
+  float gloss=mix(.00114,.0039,spread)+.006*sheet+.0017*sea;
+  float D=gloss/(gloss+max(.0,1.-scatterCone));
+  float glint=D*D*(1.62-.75*spread)+.187*pow(scatterCone,206.)+.029*pow(scatterCone,27.);
+  col+=vec3(1.,.841,.554)*glint*(.041+1.51*window)*(.47+1.14*F);
+  // Secondary focused light is carried by two depths of the refracted
+  // wave field. Keep its colour separate from the surface reflection.
+  float caustic=ss(.33,.94,focus+.081*wind.y);
+  col+=vec3(.071,.239,.178)*caustic*(.16+.68*through+.48*sunlit)*(1.-.67*F);
+  col+=vec3(.049,.168,.14)*ss(.51,.96,film)*(.31+rim);
+  col+=vec3(.019,.089,.09)*ss(.45,.88,rays+wind.y*.069)*ss(.12,.9,h);
+  // The backlit edge of the aerated lip is a broad, moving strip light.
+  float ribbon=ss(.23,.87,F+.18*wind.y)*ss(-.23,.17,R.y)*ss(-.42,.52,R.x);
+  float seam=ss(.38,.84,fine.x+.24*lensWaves.y+.09*wind.y);
+  col+=vec3(.38,.469,.46)*ribbon*(.15+.69*seam)*(.18+.82*barrel);
+  col+=vec3(.179,.269,.28)*seam*ss(.17,.73,F)*(.73+.32*through);
+  col*=1.-.27*barrel*(1.-sunlit)*(1.-rim);
 
   // White veins, bubble networks and aerated water on the lip.
   vec2 webUV=st*vec2(.145,.075)+.073*warp;
@@ -1261,15 +1436,15 @@ void main(){
   col+=vec3(.3,.485,.436)*streak*(.57+.74*frosty);
   // Entrained air below the surface scatters the sunlight in patches.
   float plume=ss(.435,.95,veins*.55+breath*.43+.157*bubble.r)*(.239+.62*rim);
-  col+=vec3(.148,.324,.315)*plume*(.47+.74*frosty);
-  col+=vec3(.23,.42,.37)*ss(.48,.84,bubble.g+.51*bubble.r)*plume;
-  col+=vec3(.075,.144,.156)*(bubble.r-.51)*(.59+.59*rim);
+  col+=vec3(.108,.242,.232)*plume*(.47+.74*frosty);
+  col+=vec3(.169,.35,.33)*ss(.48,.84,bubble.g+.51*bubble.r)*plume;
+  col+=vec3(.039,.079,.084)*(bubble.r-.51)*(.59+.59*rim);
   col+=vec3(.14,.22,.187)*ss(.763,.953,bubble.r+.16*bubble.g)*ss(.34,.78,film+.084*rim);
   col+=vec3(.078,.171,.176)*(silk-.5)*(.36+.64*rim+.73*sheet);
-  col+=vec3(.081,.132,.15)*(film-.43)*.59;
+  col+=vec3(.051,.096,.116)*(film-.46)*.48;
   float rush=ss(2.12,3.19,u)*ss(.23,1.05,1.35-q);
   float hitting=current.y*(1.-ss(.08,.49,abs(x-.94)));
-  float foamMask=sat(.072+.29*rush+.82*blown+.76*hitting+.15*rim+.028*sea);
+  float foamMask=sat(.061+.29*rush+(.53+.29*ss(.46,.79,x))*blown+.76*hitting+.15*rim+.028*sea);
   float brokenFilm=ss(.39,.76,breath*.6+veins*.35+.21*silk);
   float spindrift=ss(.31,.85,silk*.6+film*.41);
   foamMask+=rush*(.31*brokenFilm+.263*spindrift);
@@ -1279,6 +1454,7 @@ void main(){
   float total=foamMask+.22*trails+.41*breath+.51*fragments;
   float wakeDist=position.z;
   vec4 path=trailAt(wakeDist);
+  path.x+=ss(.0,.24,immersion.x)*35.;
   float trail=abs(position.x-path.x);
   float cut=position.x-path.x;
   float jet=mix(path.z,path.w,ss(-.137,.137,cut));
@@ -1340,8 +1516,9 @@ void main(){
     foam=max(foam*.77,mass*(.39+.61*holes));
   }
   white+=.094*(bubble.b-.5)+.052*(bubble.r-.5);
+  white*=mix(vec3(.63,.799,.881),vec3(1.038,1.01,.973),sat(.22+.79*sunlit+.17*through));
   col=mix(col,white,foam);
-  col+=vec3(.26,.46,.48)*pow(sat(.17+.83*speck),6.)*ss(.49,.84,film+.16*breath)*(.65+sheet);
+  col+=vec3(.111,.251,.287)*pow(sat(.17+.83*speck),6.)*ss(.49,.84,film+.16*breath)*(.65+sheet);
   col=mix(col,vec3(.133,.314,.346),.33*barrel*sea);
   // Contact shade beneath the board.
   vec2 delta=position.xz-vec2(surfBoard.x,0.);
@@ -1407,7 +1584,7 @@ void main(){
     col=mix(col,haze,.74*cascade);
     vec2 drift=nv(gravityUV*.78)*.42+nv(gravityUV*2.16)*.13;
     vec2 spumeUV=gravityUV*vec2(1.85,.82)+drift;
-    float turbulent=fbm(spumeUV+fbm(spumeUV*1.46));
+    float turbulent=surf.w<.75?(.55*boil.r+.45*frothy.r):fbm(spumeUV+fbm(spumeUV*1.46));
     float fallLines=fbm(spumeUV*vec2(4.71,.69)+.24*drift);
     vec2 froth=texture(noiseMap,spumeUV*vec2(.38,.27)+drift*.12).ba;
     vec2 bubbles=texture(noiseMap,spumeUV*.91+.14*drift).ba;
@@ -1479,7 +1656,7 @@ void main(){
 }`.replace('in vec3 position;', 'uniform vec2 surfBoard; in vec3 position;');
 const postFS=header+`
 in vec2 screen;out vec4 frag;
-uniform sampler2D scene;
+uniform sampler2D scene,frothMap;
 uniform vec4 effects;
 vec3 get(vec2 p){return texture(scene,p).rgb;}
 vec3 bright(vec2 p){vec3 s=get(p);return max(vec3(0.),s-.66);}
@@ -1489,8 +1666,13 @@ void main(){
   vec2 p=screen*ratio;
   vec3 d=fieldRay(screen);
   float crash=surf.z;
-  float ns=noise2(p*6.+T);
-  if(crash>.01)uv+=crash*.044*vec2(ns-.5,noise2(p*5.-T)-.5);
+  float turbulence=immersion.z;
+  vec4 swirl=vec4(.5);
+  if(crash>.001||turbulence>.001){
+    vec2 bendUV=vec2(.111*T,-.226*T)+p*.139;
+    swirl=texture(focusMap,bendUV+.038*texture(slopeMap,bendUV*.87).rg);
+    uv+=(swirl.ba-.5)*(.009*crash+.034*turbulence)/ratio;
+  }
   // Clear drops that catch the sun on the virtual lens.
   vec2 uv2=p*6.6+vec2(0.,T*.083);
   vec2 id=floor(uv2),r=fract(uv2)-.5;
@@ -1499,14 +1681,14 @@ void main(){
   pos.y*=.83;
   float size=.038+.156*pow(hash(5.+id),2.);
   float drop=length(pos)/size;
-  float wet=sat(effects.x+.9*crash);
+  float wet=sat(effects.x+.4*turbulence)*(1.-ss(.07,.65,crash));
   float activeDrop=ss(.87,1.,seed+wet*.19)*ss(.33,1.02,length(screen))*wet;
   float dropMask=(1.-ss(.74,1.06,drop))*activeDrop;
   uv+=pos*.166*dropMask;
   // On a sharp impact leave a short track of refracting spray on
   // the same side of the lens as the loaded forward rail.
   float flash=0.;
-  if(effects.y<1.08 && effects.z>.08){
+  if(effects.y<1.08 && effects.z>.08 && crash<.1){
     float age=effects.y;
     vec2 grid=p*10.9+vec2(11.37+floor((T-age)*7.)*2.,age*(.57+age*1.71));
     vec2 tile=floor(grid);
@@ -1555,7 +1737,7 @@ void main(){
   float disc=texture(scene,solar).a*inView;
   // Reuse the off-screen sky coverage to occlude aerial scattering.
   float shaft=0.;
-  if(surf.w>.1&&inView>.01&&a>.05){
+  if(crash<.4&&surf.w>.1&&inView>.01&&a>.05){
     vec2 off=solar-uv;
     float dither=hash(gl_FragCoord.xy);
     for(int i=0;i<10;i++){
@@ -1566,7 +1748,16 @@ void main(){
     }
     shaft*=(surf.w<.75?.25:.125)*inView*(1.-texture(scene,uv).a);
   }
-  s+=vec3(1.,.758,.423)*(.13*shaft*pow(a,2.1)+.065*disc*pow(a,9.));
+  // Surface glints sit in front of the haze. Let mist scatter sunlight
+  // only where the exit is visible from the inside of the barrel.
+  if(shaft>.001&&surf.y>.04){
+    vec2 spoke=(uv-solar)*ratio;
+    vec2 aUV=spoke*(11./max(.0001,length(spoke)))+vec2(.074*T,.248*T);
+    float fan=.53*noise2(aUV)+.28*noise2(aUV*2.51)+.19*noise2(aUV*6.53);
+    float scatter=ss(.21,.87,fan)*ss(.024,.17,length(spoke));
+    shaft*=1.+surf.y*(.073+1.52*scatter);
+  }
+  s+=vec3(1.,.783,.479)*(.148*shaft*pow(a,2.1)+.065*disc*pow(a,9.));
   s+=vec3(1.,.656,.232)*pow(a,58.)*.039*disc;
   s+=vec3(.51,.742,.73)*shaft*.026;
   // A very faint internal reflection, tied to sun position and visibility.
@@ -1581,20 +1772,92 @@ void main(){
   s+=vec3(.005,.011,.022)*(1.-sat(s.g*2.));
   s=mix(s,s*vec3(1.06,.991,.933),ss(.74,1.01,s.g)*.69);
   s*=1.-.29*smoothstep(.46,2.12,dot(screen,screen));
-  if(crash>.001){
-    vec2 drift=vec2(T*.71,-T*2.);
-    float whiteout=fb(p*5.+drift+ns);
-    float ripples=noise2(p*47.+drift*2.);
-    vec2 q=p*12.+drift*3.;
-    vec2 jitter=vec2(hash(floor(q)),hash(floor(q)+1.6))-.5;
-    float bubble=length(fract(q)-.5+jitter*.53);
-    float bubbles=(1.-ss(.012,.043,abs(bubble-.116)))*ss(.42,.79,whiteout+.34*ripples);
-    vec3 underwater=mix(vec3(.0,.086,.125),vec3(.152,.585,.56),sat(.29+screen.y*.52+.79*(ns-.38)));
-    underwater+=vec3(.7,.786,.766)*ss(.44,.92,whiteout+.133*ripples)+.4*bubbles;
-    s=mix(s,underwater,ss(.0,.94,crash));
+  if(crash>.001||turbulence>.001){
+    // The breaking foam sweeps over the port. Its peak obscures the
+    // surface crossing, then thins to reveal the actual underwater scene.
+    float depth=immersion.y;
+    vec2 port=mat2(.75,.66,-.66,.75)*p;
+    vec2 trail=port*vec2(.202,.17)+vec2(.09,-.29)*T;
+    vec4 veil=texture(frothMap,trail+.038*swirl.ba);
+    vec4 film=texture(frothMap,trail*2.68+.051*veil.ba+vec2(.064*T,.18*T));
+    float fogged=ss(.15,.89,veil.r*.59+film.r*.36+.21*film.g+.16*veil.g);
+    float entry=1.-ss(.015,.309,abs(depth-.5));
+    float line=ss(-.92,.65,screen.x+.55*screen.y+.42*(veil.r-.5)+.64*turbulence);
+    float cloud=ss(.14,.95,fogged+.26*swirl.r+.068*veil.a);
+    vec3 churn=mix(vec3(.038,.282,.34),vec3(.793,.946,.949),.163+.656*cloud);
+    churn*=1.-.17*depth;
+    churn+=(.14*veil.b+.21*film.g+.116*swirl.g-.103);
+    float flow=turbulence*line*(.136+.79*ss(.011,.334,depth))*(1.-.91*ss(.46,.96,depth));
+    float settle=immersion.x==0.?crash:0.;
+    s=mix(s,churn,sat(entry+.83*flow*(.31+.69*fogged)+.93*settle));
+    s+=vec3(.039,.107,.097)*swirl.r*depth;
   }
   s+=.017*(hash(gl_FragCoord.xy+fract(T))-.5);
   frag=vec4(s,1.);
+}`;
+
+// Inside the whitewater, trace the view ray back up to the disturbed surface.
+// Light is concentrated near the refracted sun and attenuates with path length.
+const submergedFS=header+`
+in vec2 screen;
+out vec4 frag;
+uniform sampler2D frothMap;
+void main(){
+  vec3 d=fieldRay(screen);
+  vec3 refracted=normalize(vec3(sun.x*.747,.674,sun.z*.747));
+  float depth=clamp(immersion.w,1.,8.);
+  float mu=sat(dot(d,refracted));
+  float lift=ss(-.69,.93,d.y);
+  vec2 drift=vec2(.49,-.38)*T;
+  vec2 origin=vec2(eye.x,eye.z-S);
+  float distanceUp=depth/max(.145,d.y);
+  vec2 ceiling=origin+d.xz*min(26.,distanceUp);
+  vec2 flow=ceiling*.133+drift*.073;
+  vec4 rough=texture(slopeMap,flow*.51);
+  vec4 chop=texture(slopeMap,flow*1.77+.051*(rough.rg-.5)+.054*drift);
+  vec2 wind=(rough.rg-.5)+.82*(chop.ba-.5);
+  vec4 foam=texture(frothMap,flow*.79+.163*wind);
+  vec4 grit=texture(frothMap,flow*1.61+.084*foam.ba+.125*drift);
+  float froth=ss(.21,.871,.49*foam.r+.35*grit.r+.211*foam.g+.19*grit.g+.11*wind.x);
+  float ceilingMask=ss(.105,.63,d.y)*exp(-.065*distanceUp);
+  float slope=d.y+dot(d.xz,wind)*.39;
+  float portal=ss(.546,.77,slope);
+  float honey=ss(.48,.92,foam.r+.31*foam.g+.128*wind.y);
+  float brightSpot=ss(.17,.78,texture(focusMap,.049*ceiling+.127*wind+drift*.17).r);
+  // March through the broken shafts. A periodic texture supplies flux,
+  // rather than casting a second set of rays from every fragment.
+  vec2 sunSlope=refracted.xz/refracted.y;
+  vec2 start=(origin+depth*sunSlope)*.073+.048*drift;
+  vec2 axis=(d.xz-d.y*sunSlope)*.073*min(10.,distanceUp);
+  float rays=0.;
+  float count=surf.w<.75?4.:7.;
+  float jitter=hash(gl_FragCoord.xy)*.365;
+  for(int i=0;i<7;i++){
+    if(float(i)>=count)break;
+    float t=(float(i)+jitter)/count;
+    vec2 uv=start+axis*t;
+    vec2 ca=textureLod(focusMap,uv,1.66+t).rg;
+    float light=textureLod(frothMap,uv*.74+.031*drift,1.51+t).r;
+    rays+=ss(.216,.82,ca.x+.67*ca.y+.61*light-.115)*(.57+.45*t);
+  }
+  rays/=count;
+  vec3 absorb=exp(-vec3(.42,.176,.138)*depth);
+  vec3 background=mix(vec3(.002,.028,.061),vec3(.008,.399,.434),lift);
+  vec3 col=background*(.51+.76*rays)+vec3(.034,.116,.105)*pow(mu,4.);
+  float sparkle=pow(sat(dot(normalize(d+.19*vec3(wind.x,0.,wind.y)),refracted)),38.);
+  vec2 cone=vec2(d.x+.11*d.z,d.y+.904*d.z);
+  vec2 unitAngle=cone/max(.0001,length(cone));
+  float radial=noise2(unitAngle*22.+.307*T)*.54+noise2(unitAngle*53.+.19*T)*.28+noise2(unitAngle*7.+T*.18)*.18;
+  float rayFan=ss(.24,.87,radial+.25*(rays-.36))*pow(mu,2.4)*ss(.0,.22,length(cone));
+  float beams=pow(mu,3.3)*(.11+1.41*rays)+.51*rayFan;
+  col+=vec3(.054,.177,.164)*rayFan;
+  col+=vec3(.24,.65,.55)*beams*absorb;
+  vec3 hue=mix(vec3(.012,.191,.215),vec3(.49,.892,.849),sat(froth+.09*wind.x));
+  hue+=vec3(.284,.34,.31)*(portal+.78*brightSpot+.45*honey);
+  hue+=(.19*foam.g+.108*grit.b-.086)+vec3(.87,.81,.59)*sparkle*(1.-.75*froth);
+  col=mix(col,hue*absorb*1.44,.82*ceilingMask);
+  col+=absorb*vec3(.74,1.,.81)*pow(mu,28.)*(.28+.96*rays);
+  frag=vec4(col,0.);
 }`;
 
 </script>
@@ -1656,6 +1919,29 @@ function makeWindSlopes(){
       }
     }
   }
+  // Refract a uniform bundle through the two wind spectra. Deposit flux at
+  // two depths, with periodic boundaries. RG holds irradiance, BA the
+  // signed capillary slope relative to its neighbourhood. No per-frame bake.
+  const flux=new Float32Array(len*2),focus=new Uint8Array(len*4);
+  const at=(x,y)=>((y&255)*256+(x&255));
+  for(let y=0;y<N;y++)for(let x=0;x<N;x++){
+    const i=4*at(x,y);
+    for(let j=0;j<2;j++){
+      const displace=j?.465:.241;
+      const fx=x-displace*(buf[i]*.69+buf[i+2]*.41);
+      const fy=y-displace*(buf[i+1]*.69+buf[i+3]*.41);
+      const left=floor(fx),top=floor(fy),a=fx-left,b=fy-top;
+      flux[2*at(left,top)+j]+=(1-a)*(1-b);flux[2*at(left+1,top)+j]+=a*(1-b);
+      flux[2*at(left,top+1)+j]+=(1-a)*b;flux[2*at(left+1,top+1)+j]+=a*b;
+      const band=i+j+2;
+      const local=(buf[4*at(x-2,y)+j+2]+buf[4*at(x+2,y)+j+2]+buf[4*at(x,y-2)+j+2]+buf[4*at(x,y+2)+j+2])*.25;
+      focus[band]=clamp(128+(buf[band]-local)*28,0,255)
+    }
+  }
+  for(let i=0;i<len*2;i++)focus[(i>>1)*4+i%2]=255*flux[i]/(flux[i]+2.85);
+  gfx.focus=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,gfx.focus);
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,N,N,0,gl.RGBA,gl.UNSIGNED_BYTE,focus);
+  gl.generateMipmap(gl.TEXTURE_2D);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
   for(let i=0;i<buf.length;i++)data[i]=clamp(128+buf[i]*4.05,0,255);
   const tex=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,tex);
   gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,N,N,0,gl.RGBA,gl.UNSIGNED_BYTE,data);
@@ -1749,7 +2035,8 @@ const gfx={quality:1,scale:1,dirty:true,small:false};
 function prepare(){
   if(!gl)throw Error('WebGL 2 不可用，请在支持硬件加速的浏览器中打开。');
   Object.assign(gfx,{sky:program(fullVS,skyFS),water:program(oceanVS,oceanFS),post:program(fullVS,postFS),
-    tex:makeNoise(),slopes:makeWindSlopes(),froth:whitewaterMap(),mesh:[seaMesh(.545),null,seaMesh(.398)],target:makeTarget(),dirty:true});
+    cold:true,tex:makeNoise(),slopes:makeWindSlopes(),froth:whitewaterMap(),mesh:[seaMesh(.545),null,seaMesh(.398)],target:makeTarget(),dirty:true});
+  gfx.below=program(fullVS,submergedFS);gfx.pockets=program(pocketsVS,pocketsFS);
   initCoast();initSpray();
   if(typeof initRider==='function')initRider();
   if(typeof initFoam==='function')initFoam();
@@ -1791,7 +2078,8 @@ function resize(){
   gl.viewport(0,0,canvas.width,canvas.height);gfx.dirty=false
 }
 window.addEventListener('resize',()=>gfx.dirty=true);
-function camFor(g,mode,crash){
+const reducedMotion=matchMedia('(prefers-reduced-motion: reduce)');
+function camFor(g,mode){
   const aspect=innerWidth/innerHeight,portrait=aspect<.86;
   const {p,forward}=boardFrame(g),s=clamp(sqrt(g.h/12),1,1.65);
   const v=clamp((g.speed/s-7)*.115),t=g.clock;
@@ -1836,17 +2124,68 @@ function camFor(g,mode,crash){
     eye[1]+=.017*b*(sin(t*17)+cos(t*8.4))+.033*g.drive-.021*g.coil;
     roll+=.011*g.suspV*g.hitSide+.045*g.slip;
     fw[1]-=.012*g.suspV;
-    if(crash>0){roll+=crash*1.22;eye[1]-=crash*1.66;fw[1]-=crash*.39}
+    const f=g.fall;
+    if(f){
+      const {man,board,dip,time,entry,detached}=f;
+      const motion=reducedMotion.matches ? .21 : 1;
+      const swirl=motion*(.53*Math.tanh(f.roll*.82)+.23*sin(3.23*time)*dip);
+
+      // In chase view retain the direction of travel through impact. Ease
+      // below the displaced water film, then keep both bodies in the frame.
+      const goal=blend(man.p,board.p,.06+.329*dip);
+      if(mode===1){
+        const head=pointOn(bodyFrame(f),[.027,1.14,.29]);
+        eye=blend(eye,head,smooth(0,.26,time));
+        const gaze=pointOn(bodyFrame(f),[.22,1.21,1.35]);
+        const look=unit(sub(gaze,head));
+        const guide=unit([.49*look[0]+.168*sin(time*2.2),.48*look[1]+.45*dip-.136*entry,-1.]);
+        fw=blend(fw,guide,detached);
+        roll+=1.17*swirl
+      }else{
+        const side=mode===2;
+        const orbit=(side?.99:.31)+motion*(.39*sin(time*1.53)*dip-.19*entry);
+        const length=hypot(...sub(man.p,board.p));
+        const fit=clamp(length-2.,0,2.45);
+        const arm=(portrait?3.84:3.11)+.26*abs(sin(time*2.11))+.13*(s-1)
+          +dip*((portrait?.32:.43)*fit+(side?.44:0));
+        const close=add(goal,[sin(orbit)*arm,.67-.39*entry-1.45*dip,cos(orbit)*arm]);
+        const w=smooth(.0,.405,time);
+        eye=blend(eye,close,w);
+        const floorY=fallLevel(g,eye).height;
+        eye[1]=mix(max(eye[1],floorY+.19),eye[1],smooth(.11,.53,dip));
+        const aim=mad(goal,UP,.18+.04*entry);
+        fw=blend(unit(fw),unit(sub(aim,eye)),w);
+        roll+=swirl*.78
+      }
+      eye[1]+=motion*.055*f.impact*sin(time*41.);
+      fov+=motion*(6*entry+2.2*dip);
+    }
+  }
+  // Bound the ends of the gun as well as the swimmer. Back away along
+  // the optical axis if either tip would cross a narrow portrait crop.
+  if(g.fall?.dip>.1&&mode!==1){
+    const {man,board,dip}=g.fall;
+    const c=lens(eye,fw,roll,fov,aspect),tan=Math.tan(c.fov*.5);
+    let extra=0;
+    for(const p of [mad(board.p,board.forward,1.49),mad(board.p,board.forward,-1.22),man.p]){
+      const q=sub(p,eye),pad=p===man.p?.98:.155;
+      const w=abs(dot(q,c.right))+pad,h=abs(dot(q,c.up))+pad;
+      const required=max(w/aspect,h)/(.924*tan)-dot(q,c.fw);
+      extra=max(extra,required)
+    }
+    eye=mad(eye,c.fw,-min(extra,3.86)*smooth(.1,.88,dip))
   }
   return lens(eye,fw,roll,fov,aspect)
 }
 function render(g,mode=0,crash=0){
   if(gfx.dirty)resize();
-  const c=camFor(g,mode,crash);
-  const path=traceWake(g);
+  const c=camFor(g,mode);
+  const path=g.fall?.dip>=.5 ? null : traceWake(g);
   const {frame,tex}=gfx.target;
   const sun=unit([.108,.148,-1]),barrel=smooth(1.12,.24,g.gap/g.h);
-  const riding=!!gfx.actor&&crash<.62;
+  const f=g.fall,submerged=f&&f.dip>=.5;
+  const riding=!!gfx.actor,shadow=riding&&!f;
+  const depth=f?max(.23,f.depth+f.man.p[1]-c.eye[1]):0.;
   const lean=gfx.quality===0||gfx.scale<.78,handheld=gfx.small&&gfx.quality!==2;
   function use(pr){
     gl.useProgram(pr.p);const u=pr.u;
@@ -1854,7 +2193,10 @@ function render(g,mode=0,crash=0){
     for(const [name,value] of [['eye',c.eye],['forward',c.fw],['right',c.right],['up',c.up],['sun',sun]])if(u[name])gl.uniform3fv(u[name],value);
     if(u['trailPoints[0]'])gl.uniform4fv(u['trailPoints[0]'],path);
     if(u.windPhase)gl.uniform1f(u.windPhase,g.windPhase);
+    if(u.focusMap)gl.uniform1i(u.focusMap,10);
     if(u.slopeMap)gl.uniform1i(u.slopeMap,2);
+    if(u.immersion)gl.uniform4f(u.immersion,f?.time||0,f?.dip||0,f?.foam||0,depth);
+    if(u.torrent&&f)gl.uniform4f(u.torrent,...f.man.p,f.crush);
     if(u.hydro)gl.uniform4f(u.hydro,g.spray,g.slip,g.slam,g.load);
     if(u.wavePhase)gl.uniform1f(u.wavePhase,g.wave);
     if(u.swell)gl.uniform4f(u.swell,g.h,g.dist,g.clock,g.gap);
@@ -1863,46 +2205,71 @@ function render(g,mode=0,crash=0){
     if(u.noiseMap)gl.uniform1i(u.noiseMap,0);
     if(u.riderDepth){
       gl.uniform1i(u.riderDepth,6);
-      gl.uniform1f(u.caster,riding?1:0);
-      if(riding)gl.uniformMatrix4fv(u.lightVP,false,actor.lightVP)
+      gl.uniform1f(u.caster,shadow?1:0);
+      if(shadow)gl.uniformMatrix4fv(u.lightVP,false,actor.lightVP)
     }
     return u
   }
   gl.bindFramebuffer(gl.FRAMEBUFFER,frame);
+  gl.activeTexture(gl.TEXTURE10);gl.bindTexture(gl.TEXTURE_2D,gfx.focus);
   gl.activeTexture(gl.TEXTURE2);gl.bindTexture(gl.TEXTURE_2D,gfx.slopes);
   gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,gfx.tex);
   gl.disable(gl.BLEND);gl.enable(gl.DEPTH_TEST);
   if(riding){
-    rigRider(g,c,mode);castShadow(sun)
+    rigRider(g,c,mode);if(shadow)castShadow(sun)
   }
   gl.activeTexture(gl.TEXTURE6);gl.bindTexture(gl.TEXTURE_2D,actor.shadow.tex);
-  const reflect=riding&&!lean&&(mode!==1||g.mode<0);
+  const reflect=shadow&&!lean&&(mode!==1||g.mode<0);
   if(reflect)reflectBoard(g,c,use);
   gl.activeTexture(gl.TEXTURE8);gl.bindTexture(gl.TEXTURE_2D,actor.mirror.tex);
-  drawCoast(g,c,use,true);
-  // Finish off-screen passes before starting the main tile. Draw only
-  // the visible part of the expensive sky after opaque surfaces.
-  gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
-  const mesh=gfx.mesh[lean?2:handheld?0:1];
-  let u=use(gfx.water);gl.uniform1i(u.coastMap,4);gl.uniform1i(u.shoreMap,5);gl.uniform2f(u.surfBoard,g.x,Math.tan(g.heading));
   gl.activeTexture(gl.TEXTURE9);gl.bindTexture(gl.TEXTURE_2D,gfx.froth);
-  gl.uniform1i(u.frothMap,9);
-  gl.uniform1i(u.riderMap,8);
-  gl.uniform1f(u.reflecting,reflect?1:0);
-  if(reflect)gl.uniformMatrix4fv(u.reflectVP,false,actor.mirror.vp);
-  gl.bindVertexArray(mesh.vao);gl.drawElements(gl.TRIANGLES,mesh.count,gl.UNSIGNED_INT,0);
-  if(g.gap/g.h<1.28)drawRoller(use);
-  drawCoast(g,c,use,false);
-  if(riding)drawRider(use);
-  gl.depthFunc(gl.LEQUAL);gl.depthMask(false);
-  gl.bindVertexArray(null);use(gfx.sky);gl.drawArrays(gl.TRIANGLES,0,3);
-  gl.depthMask(true);gl.depthFunc(gl.LESS);
-  if(riding)drawSpray(g,use);
-  if(gfx.plume)drawFoam(g,c,use,mode);
+  let u;
+  if(gfx.cold){
+    // Some mobile drivers defer pipeline setup until the first actual draw.
+    // Prime the two immersion programs behind the first scene clear.
+    gfx.cold=false;
+    gl.enable(gl.SCISSOR_TEST);gl.scissor(0,0,1,1);
+    gl.depthFunc(gl.LEQUAL);gl.depthMask(false);
+    gl.bindVertexArray(null);u=use(gfx.below);
+    gl.uniform1i(u.frothMap,9);gl.drawArrays(gl.TRIANGLES,0,3);
+    gl.depthMask(true);gl.depthFunc(gl.LESS);
+    drawPockets(use,handheld,lean,true);
+    gl.disable(gl.SCISSOR_TEST)
+  }
+  if(submerged){
+    // No further surface, shore, shadow or reflection passes after immersion.
+    gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+    drawRider(use);
+    gl.depthFunc(gl.LEQUAL);gl.depthMask(false);
+    gl.bindVertexArray(null);u=use(gfx.below);
+    gl.uniform1i(u.frothMap,9);gl.drawArrays(gl.TRIANGLES,0,3);
+    gl.depthMask(true);gl.depthFunc(gl.LESS)
+  }else{
+    drawCoast(g,c,use,true);
+    // Finish off-screen passes before starting the main tile. Draw only
+    // the visible part of the expensive sky after opaque surfaces.
+    gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+    const mesh=gfx.mesh[lean?2:handheld?0:1];
+    u=use(gfx.water);gl.uniform1i(u.coastMap,4);gl.uniform1i(u.shoreMap,5);gl.uniform2f(u.surfBoard,g.x,Math.tan(g.heading));
+    gl.uniform1i(u.frothMap,9);
+    gl.uniform1i(u.riderMap,8);
+    gl.uniform1f(u.reflecting,reflect?1:0);
+    if(reflect)gl.uniformMatrix4fv(u.reflectVP,false,actor.mirror.vp);
+    gl.bindVertexArray(mesh.vao);gl.drawElements(gl.TRIANGLES,mesh.count,gl.UNSIGNED_INT,0);
+    if(g.gap/g.h<1.28)drawRoller(use);
+    drawCoast(g,c,use,false);
+    if(riding)drawRider(use);
+    gl.depthFunc(gl.LEQUAL);gl.depthMask(false);
+    gl.bindVertexArray(null);use(gfx.sky);gl.drawArrays(gl.TRIANGLES,0,3);
+    gl.depthMask(true);gl.depthFunc(gl.LESS);
+    if(riding&&!f)drawSpray(g,use);
+    if(gfx.plume)drawFoam(g,c,use,mode);
+  }
+  if(f)drawPockets(use,handheld,lean);
   gl.invalidateFramebuffer(gl.FRAMEBUFFER,[gl.DEPTH_ATTACHMENT]);
   gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.disable(gl.DEPTH_TEST);
   gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,tex);
-  gl.bindVertexArray(null);u=use(gfx.post);gl.uniform1i(u.scene,1);
+  gl.bindVertexArray(null);u=use(gfx.post);gl.uniform1i(u.scene,1);gl.uniform1i(u.frothMap,9);
   gl.uniform4f(u.effects,g.mode<0?.21:clamp(.095+barrel*.29+g.spray*.54+.22*g.whitewater),g.clock-g.hitTime,g.hitStrength*(mode===1?1:.62),g.hitSide);
   gl.drawArrays(gl.TRIANGLES,0,3)
 }
@@ -2507,6 +2874,14 @@ void main(){
   float a=sat(dot(N,normalize(vec3(.8,.53,.12))));
   float visible=1.-.89*riderShade(world,.00053,.73);
   vec3 light=vec3(.255,.351,.451)+vec3(.255,.305,.323)*sky+vec3(1.,.737,.45)*wrap*visible+vec3(.33,.26,.19)*a;
+  float openSky=skylight(world.xy/H,(GAP-world.z)/H,sun);
+  vec2 sunUV=vec2(windPhase-world.z/sqrt(H/12.),world.y+world.x*.39);
+  vec2 waterLight=texture(focusMap,sunUV*vec2(.072,.116)+vec2(.027,.13)*T).rg;
+  float caustic=ss(.31,.74,.63*waterLight.r+.51*waterLight.g);
+  float shade=surf.y*(1.-.71*openSky);
+  light*=mix(vec3(1.),vec3(.64,.853,.916),shade);
+  light+=vec3(.056,.207,.19)*caustic*(.19+surf.y)*(.52-.46*N.y);
+  visible*=1.-.75*shade;
   vec3 col=base*light;
   vec3 R=reflect(-V,N);
   float spec=pow(sat(dot(R,sun)),68.)*1.21*visible+pow(sat(dot(R,normalize(vec3(.29,.72,.46)))),31.)*.205;
@@ -2522,6 +2897,17 @@ void main(){
     col+=scatter+gloss*vec3(.077,.133,.159)*sheen;
     col+=vec3(.947,.676,.361)*pow(rim,1.33)*visible*ss(-.21,.126,dot(sun,N))*.325;
     col*=.9+.10*ss(.35,1.,sky);
+  }
+  if(immersion.x>.0){
+    float water=ss(.19,.63,immersion.y);
+    float z=length(eye-world);
+    vec3 extinction=exp(-vec3(.413,.205,.163)*z);
+    vec3 haze=vec3(.012,.22,.286)*(.68+.28*V.y+.23*N.y);
+    float caustics=ss(.35,.76,waterLight.r+.62*waterLight.g);
+    vec3 lit=base*(vec3(.94,.829,.814)*(.58+.53*sky)+vec3(1.32,1.18,1.04)*caustics)
+         +vec3(.17,.52,.53)*rim*(.53+.47*N.y);
+    vec3 submerged=mix(haze,lit,extinction)+vec3(.028,.163,.146)*caustics;
+    col=mix(col,submerged,water);
   }
   frag=vec4(col*ao,mirror?1.:0.);
 }`;
@@ -2587,7 +2973,10 @@ function radial(n){
 }
 function rigRider(g,c,mode){
   const {data,idx,vao,vb,ib}=actor;
-  const {p,side,forward,deckUp}=boardFrame(g);
+  const fall=g.fall,loose=fall?.detached||0;
+  const frame=fall?bodyFrame(fall):boardFrame(g);
+  const {p,side,forward,deckUp}=frame;
+  actor.board=fall?.board;
   const compact=gfx.quality===0||gfx.scale<.82||(gfx.small&&gfx.quality!==2);
   const cockpit=mode===1&&g.mode>=0;
   const topology=(compact?2:0)+(cockpit?1:0);
@@ -2708,7 +3097,7 @@ function rigRider(g,c,mode){
   const fore=clamp(.077*g.bodyPitch-.071*abs(g.bank)-.041*g.duck+.055*g.drive-.031*g.coil-.029*g.skid,-.137,.105);
   // Centre the mass over the loaded edge. The knees work in the deck
   // frame while the spine balances against both gravity and lateral load.
-  const vertical=[side[1],deckUp[1],forward[1]];
+  const vertical=blend([side[1],deckUp[1],forward[1]],[0,1,0],loose);
   const pelvic=.182-.20*g.hips+.081*g.recovery;
   const ang=.53-.465*g.lead-.203*g.recovery-.116*g.heading-.42*g.slip;
   const chest=[cos(ang),0,sin(ang)];
@@ -2720,13 +3109,14 @@ function rigRider(g,c,mode){
   const hip=[-.081+.237*vertical[0]+.119*g.bodyRoll+.046*g.hips,
     .856-.292*k-.034*brace-.38*g.susp-.034*cover-.026*g.whitewater,
     -.057+.048*g.hips+fore+.044*(frontLeg-.44)];
-  const ankles=[[-.048,.143,-.496],[-.054,.126,.372]];
+  const ankles=fall?[fallAnkle(fall),[.156*loose-.054,.126+loose*(.19+.13*sin(4.1*fall.time)),.372+.09*loose]]:[[-.048,.143,-.496],[-.054,.126,.372]];
   // Limit extension before inverse kinematics. Each foot stays on the deck.
   for(let i=0;i<2;i++){
     const a=ankles[i],h=mad(hip,pelvicAxis,(i*2-1)*.096);
     const lift=sqrt(max(.01,.844**2-(a[0]-h[0])**2-(a[2]-h[2])**2));
     hip[1]=min(hip[1],a[1]+lift+.016+hip[1]-h[1])
   }
+  if(fall)hip[1]=mix(hip[1],.739+.037*sin(fall.time*3.4),loose);
   const x=.094+.264*vertical[0]+.148*g.bodyRoll+.047*g.recovery+.106*tuck;
   const z=.102+.196*tuck+.056*cover+.072*(frontLeg-.43)+.028*g.drive;
   const shoulder=add(hip,[x,sqrt(max(.078,.512**2-x*x-z*z))-.037*tuck,z]);
@@ -2779,7 +3169,7 @@ function rigRider(g,c,mode){
       round(add(ankle,[0,-.013,0]),.036,.046,.037,skin,.29,12);
       function sole(dist,b=0){
         const a=mad(mad(heel,toeDir,dist),toeCross,b);
-        a[1]=deck(a[0],a[2])+(front?0:.009);
+        a[1]=mix(deck(a[0],a[2])+(front?0:.009),ankle[1]-.096-dist*.31,loose);
         return a
       }
       const foot=(d,w,ht,r)=>[mad(sole(d),UP,ht),w,r];
@@ -2796,13 +3186,14 @@ function rigRider(g,c,mode){
         loft([calf(.807,.04,.042,ink),calf(.822,.053,.053,cuff),calf(.849,.053,.053,thread),
               calf(.871,.053,.053,cuff),calf(.935,.051,.051,cuff),calf(.948,.049,.049,carbon)],span,cuff,.31,18);
         const anchor=add(blend(knee,ankle,.889),[-.018,0,-.049]);
-        const rope=[];
+        const rope=[],plug=fall?localPoint(frame,pointOn(fall.board,swivel)):swivel;
+        const slack=fall?mix(1,fall.slack,loose):1;
         for(let j=0;j<=24;j++){
           const v=j/24,b=sin(v*PI);
-          const q=add(blend(anchor,swivel,v),[(-.193+.046*sin(t*2.91)+.096*shift)*b,
-            b*(.049+.036*cos(3*t)-.071*v),-.087*b+.051*b*sin(TAU*v+t*2.7)]);
-          q[1]=max(q[1],.072);
-          rope.push([q,j<3||j>21?.012:.0058,undefined,j===2||j===22?thread:carbon])
+          const q=add(blend(anchor,plug,v),mul([(-.193+.046*sin(t*2.91)+.096*shift)*b,
+            b*(.049+.036*cos(3*t)-.071*v-.264*loose),-.087*b+.051*b*sin(TAU*v+t*2.7)],slack));
+          if(!fall)q[1]=max(q[1],.072);
+          rope.push([q,j<3||j>21?.012:.0058+.0042*loose,undefined,j===2||j===22?thread:carbon])
         }
         loft(rope,UP,carbon,.35,8)
       }
@@ -2923,6 +3314,7 @@ function rigRider(g,c,mode){
       const spread=clamp(c.aspect,.53,1.48),narrow=smooth(1.14,.48,c.aspect);
       elbow=toDeck(sign*.635*spread,-.606,.19);
       wrist=toDeck(sign*(.47+.034*sin(t*1.52+sign)+.055*sign*g.lead-.039*g.reach)*spread,-.479+bob-.044*sign-.045*narrow,.663-.046*sign);
+      if(fall)wrist=blend(wrist,toDeck(sign*spread*(.349+.102*cos(t*4.61+sign)),.021+.253*sin(t*3.7+sign),.622+.085*cos(t*4.13)),loose);
       aim=unit(toAxis(-sign*(.42+.13*cos(t*1.61)+.14*shift),.029-.074*sign+.054*cos(2.*t),1));
       const outer=toAxis(sign,-.045+.327*shift*sign-.085*cos(t*1.32)+.174*g.recovery,.29);
       across=unit(mad(outer,aim,-dot(outer,aim)));
@@ -2937,6 +3329,11 @@ function rigRider(g,c,mode){
       // as the rider drops a shoulder, rather than extending at a fixed angle.
       const reach=front?[.246+.263*g.lead+.114*g.recovery,-.107-.168*k+balance+.157*g.lead+swing+.094*g.drive,.481+.051*cover-.154*g.lead]:
         [-.282-.141*k+.232*g.hips-.183*g.recovery,-.124-.177*k-.16*g.hips-swing-.105*cover+.13*g.recovery,-.477+.113*k+.091*g.lead];
+      if(fall){
+        const a=fall.time*3.2+sign;
+        const spread=front?[.17+.12*cos(a),.38+.13*sin(1.4*a),.15+.13*cos(a)]:[.37+.17*cos(a),.19+.21*sin(a),-.18+.21*sin(.8*a)];
+        for(let j=0;j<3;j++)reach[j]=mix(reach[j],spread[j],loose)
+      }
       reach[1]=max(reach[1],.137-arm[1]);
       wrist=mad(arm,unit(reach),clamp(hypot(...reach),.382,.588));
       elbow=joint(arm,wrist,front?[-.75,-.94,-.42]:[-.59,.73,-.47],.312,.283);
@@ -3019,9 +3416,18 @@ function drawRider(use,reflected=null){
     gl.uniformMatrix4fv(u.vp,false,reflected.vp)
   }
   gl.uniform4fv(u.tangentPlane,reflected?.plane||[0,0,0,0]);
+  gl.bindVertexArray(actor.vao);
+  let offset=0;
+  if(actor.board){
+    const b=actor.board;
+    gl.uniform3fv(u.origin,b.p);
+    gl.uniformMatrix3fv(u.boardAxes,false,[...b.side,...b.deckUp,...b.forward]);
+    offset=actor.fixed.ic;
+    gl.drawElements(gl.TRIANGLES,offset,gl.UNSIGNED_SHORT,0)
+  }
   gl.uniform3fv(u.origin,actor.p);
   gl.uniformMatrix3fv(u.boardAxes,false,actor.axes);
-  gl.bindVertexArray(actor.vao);gl.drawElements(gl.TRIANGLES,actor.ic,gl.UNSIGNED_SHORT,0)
+  gl.drawElements(gl.TRIANGLES,actor.ic-offset,gl.UNSIGNED_SHORT,offset*2)
 }
 
 </script>
@@ -3127,10 +3533,17 @@ void main(){
     p.y-=4.905*flight*flight*(drops?1.:.714);
     p.x-=H*.094*(1.-jet)*r.x+H*.048*ss(.0,.23,age);
     p.x-=drops?.096*H*age:0.;
-    float lift=p.y-baseWater(info,p.x,d);
+    float run=ss(.047,.49,-q);
+    float extent=run*ss(.083,.74,r.w);
+    float from=baseWater(info,p.x,d);
+    p.x-=H*extent*(.527+.125*age+.067*surge);
+    float to=baseWater(info,p.x,d);
+    p.y+=(to-from)+H*extent*(.061+.122*r.y);
+    float lift=p.y-to;
     cloud=drops?0.:1.;
     size=drops?(.005+.024*pow(r.y,3.))*k:(.029+.061*r.w+.068*age)*H;
     alpha=hit.z*ss(-.077,.04,lift)*ss(.0,.096,age)*(1.-ss(.43,1.,age))*(drops?.96:.359)*(.69+.68*surge);
+    alpha*=1.-.51*run*(1.-ss(-.27,.105,d/H));
     light=.061+.242*r.w+.386*ss(.31,2.84,lift/k)+.102*power+(drops?.273:0.);
     lightFromSun=drops?.12:.079;
   }else{
@@ -3271,13 +3684,19 @@ void main(){
   float reach=H*(.061+.064*wet)*pressure;
   float width=reach*(1.+.44*boilShift.x+.78*churn+.18*chisel);
   float x=hit.x+width*(.13+.94*cos(a)-.63*v-.49*sin(a)*v);
+  // A breaking section does not stop at the plunge line. The returning
+  // bore climbs the face progressively behind the advancing impact.
+  float run=ss(.047,.49,-q+.027*boilShift.x);
+  float front=run*ss(.34,.974,v)*ss(-.83,-.4,q)*ss(.23,2.21,d+eye.z);
+  x-=H*front*(.571+.073*churn+.025*chisel);
   float local=baseWater(info,x,d);
   float fold=fb(uv*1.94+2.*churn)-.5;
   float shape=sin(a)*(.696+.96*churn+.41*boilShift.y+.34*chisel+.47*fold)+.25*churn;
   float y=local+wet*reach*shape-H*(.047*(1.-wet)+.022*(1.-toe));
+  y+=H*front*toe*(.068+.072*churn+.018*chisel);
   x+=wet*reach*(.39*churn+.236*chisel-.197*fold)*toe;
   world=vec3(x,y,-d+reach*.213*toe*boilShift.x);
-  waterUV=vec3(u-.28*t,3.38*v-1.29*t,wet);
+  waterUV=vec3(u-.28*t,(3.38+run*2.58)*v-1.29*t,wet);
   volume=vec4(v,shape,pulse,churn);
   gl_Position=vp*vec4(world,1.);
 }`;
@@ -3307,7 +3726,16 @@ void main(){
   col+=.19*(beads.r-.5)+.087*beads.g+.068*(foam.a-.5);
   col+=vec3(.17,.094,.033)*pow(sat(dot(V,sun)),5.)*(.36+peak*.51);
   float localAO=ss(.05,.73,peak+.21*beads.g+.23*foam.r);
-  col*=.779+.192*localAO;
+  col*=.809+.173*localAO;
+  // The incoming foam is lit from within along its aerated rim. Near the
+  // lens, keep the secondary bubbles separate from the darker green base.
+  float towards=ss(.055,.4,(world.z-GAP)/H)*ss(.47,.89,volume.x);
+  float frothy=ss(.18,.65,hollow+.27*foam.g+.253*beads.r);
+  float thin=ss(.19,.73,volume.y+.267*beads.g+.133*foam.r);
+  float lightEdge=ss(.06,.66,1.-abs(dot(n,-V)));
+  vec3 lace=mix(vec3(.148,.475,.542),vec3(.921,.983,.954),.21+.59*frothy+.19*thin);
+  lace+=.119*(beads.a-.41)+.187*beads.g+.072*lightEdge;
+  col=mix(col,lace,sat(.089+.51*towards+.36*thin+.096*lightEdge));
   frag=vec4(fog(col,V,length(world-eye)),0.);
 }`;
 function rollerMesh(compact){
@@ -3423,6 +3851,89 @@ function drawFoam(g,c,use,mode){
   gl.bindVertexArray(vao);
   const slices=gfx.quality===0||gfx.scale<.78?2:gfx.small&&gfx.quality!==2?3:5;
   gl.drawArrays(gl.POINTS,0,slices*count/5);
+  gl.depthMask(true);gl.disable(gl.BLEND)
+}
+
+// Pressure clouds hug the rolling bore. Individual air pockets travel upwards
+// against gravity as the lens and horizon roll independently of the bubbles.
+const pocketsVS=header+`
+layout(location=0) in vec4 randoms;
+out vec4 bead;
+out vec2 lightAxis;
+void main(){
+  vec4 r=randoms;
+  float age=immersion.x,t=age+.51*r.z;
+  float sea=immersion.y;
+  bool cloud=r.w<.083;
+  float phase=r.x*6.283185;
+  float radius=(.19+pow(r.y,.68)*4.42)*(.13+.87*ss(.016,.94,age));
+  float theta=phase+age*(.83+.72*r.z);
+  float rise=fract(r.z+age*(.093+.205*r.w+.08*r.x));
+  vec3 offset=vec3(radius*cos(theta),6.8*(rise-.52),radius*sin(theta));
+  offset.y+=.76*sin(2.31*theta+5.*age);
+  offset.x+=.57*cos(3.7*t-r.y*11.)+.284*sin(phase*4.78+1.91*age);
+  if(cloud)offset*=1.29;
+  vec3 p=torrent.xyz+offset;
+  if(sea<.45){
+    float mass=ss(.01,.17,age)*(1.-ss(.07,.45,sea));
+    float s=ss(.0,.47,r.w);
+    vec3 traveling=vec3(.19+(1.76-3.63*age)*r.x+.91*cos(theta),-.61+(1.31*s+.46)*sin(age*5.4+r.y*2.7),offset.z*.81);
+    p=mix(p,torrent.xyz+traveling,mass*(1.-ss(.0,.26,sea)));
+  }
+  vec3 v=p-eye;
+  float z=dot(v,forward);
+  float extent=cloud?(.36+1.21*r.y):.004+.034*pow(r.w,4.);
+  extent*=.55+.83*immersion.z+.41*sea;
+  float px=extent/(max(.05,z)*lensInfo.x*lensInfo.w);
+  float opacity=ss(.028,.191,age)*ss(.052,.33,z)*ss(.0,.135,rise)*(1.-ss(.84,1.,rise));
+  float energy=ss(-.21,.89,normalize(v).y);
+  float density=cloud?.246*(.217+immersion.z)*(.104+.91*ss(.034,.279,sea)):.42+.47*r.y;
+  if(sea<.4){
+    density+=cloud?.059*(1.-ss(-.23,.21,offset.y)):.25;
+    energy=mix(.96,energy,ss(.0,.4,sea));
+  }
+  if(cloud)density*=ss(.23,1.34,z);
+  opacity*=density*(1.-ss(4.61,8.7,z))*ss(.38,1.7,px);
+  gl_Position=opacity>.004?vp*vec4(p,1.):vec4(2.,2.,2.,1.);
+  gl_PointSize=clamp(px,1.,cloud?(surf.w<.75?155.:286.):54.);
+  lightAxis=normalize(vec2(right.y,-up.y)+vec2(.003,.0));
+  bead=vec4(opacity,energy,cloud?1.:0.,px);
+}`;
+const pocketsFS=header+`
+in vec4 bead;
+in vec2 lightAxis;
+uniform sampler2D aerosol;
+out vec4 frag;
+void main(){
+  vec2 q=(gl_PointCoord-.5)*2.;
+  q.y*=1.09;
+  float r2=dot(q,q);
+  if(r2>1.)discard;
+  vec3 col=mix(vec3(.089,.38,.428),vec3(.734,.95,.918),bead.y*.86+.129);
+  float a=bead.x;
+  if(bead.z>.5){
+    vec3 puff=texture(aerosol,gl_PointCoord).rgb;
+    a*=puff.r+.66*puff.g;
+    col+=.44*(puff.b-.37);
+  }else{
+    float r=sqrt(r2);
+    float blur=ss(19.,52.,bead.w);
+    float shell=ss(.53-.23*blur,.78,r)*(1.-ss(.81,1.,r));
+    float glint=pow(sat(1.-2.36*length(q-.63*lightAxis)),2.);
+    float hollow=ss(2.,7.,bead.w);
+    float rim=ss(-.3,.71,dot(q,lightAxis));
+    a*=mix(1.-r2,.073+.52*shell+.32*rim*shell+glint,hollow)*(1.-.56*blur);
+    col+=vec3(.42,.35,.28)*(glint+rim*.53+.19*shell)+.24*(1.-hollow);
+  }
+  frag=vec4(col,a);
+}`;
+function drawPockets(use,small,lean,prime=false){
+  const {vao,aerosol}=gfx.plume;
+  gl.enable(gl.BLEND);gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ZERO,gl.ONE_MINUS_SRC_ALPHA);
+  gl.depthMask(false);
+  const u=use(gfx.pockets);
+  gl.activeTexture(gl.TEXTURE3);gl.bindTexture(gl.TEXTURE_2D,aerosol);gl.uniform1i(u.aerosol,3);
+  gl.bindVertexArray(vao);gl.drawArrays(gl.POINTS,0,prime?6:lean?1180:small?2250:5400);
   gl.depthMask(true);gl.disable(gl.BLEND)
 }
 
@@ -3625,7 +4136,10 @@ class BreakSound{
     const c=this.ctx=new Audio();
     const bus=this.master=c.createGain(),compressor=c.createDynamicsCompressor();
     bus.gain.value=0;compressor.threshold.value=-13;compressor.ratio.value=5;
-    bus.connect(compressor).connect(c.destination);
+    // A pressure low-pass shuts out the sail of high-frequency spray on entry.
+    const filter=this.medium=c.createBiquadFilter();
+    filter.type='lowpass';filter.Q.value=.43;filter.frequency.value=20200;
+    bus.connect(filter).connect(compressor).connect(c.destination);
     const send=this.echo=c.createGain(),delay=c.createDelay(.5),feedback=c.createGain(),lp=c.createBiquadFilter();
     delay.delayTime.value=.155;send.gain.value=0;feedback.gain.value=.28;lp.frequency.value=1800;
     send.connect(delay).connect(lp).connect(feedback).connect(delay);lp.connect(bus);
@@ -3658,6 +4172,8 @@ class BreakSound{
     this.air=layer(white,'bandpass',1370,.69,1.7,.51);
     this.knock=layer(pink,'bandpass',278,1.47,2.01);
     this.sheet=layer(white,'bandpass',1410,.73,.61);
+    this.tumble=layer(pink,'bandpass',312,2.2,.92);
+    this.fizz=layer(white,'bandpass',820,1.36,3.7);
     this.silent=true;
     if(c.state==='suspended')c.resume().catch(()=>{})
   }
@@ -3674,6 +4190,16 @@ class BreakSound{
     const v=clamp(g.speed/17,.2,1.38),turn=clamp(g.spray*.94+g.slam*.28,0,1.45),barrel=smooth(1.04,.08,g.gap/g.h);
     const t=g.clock,w=.48+.23*sin(t*1.37)+.15*cos(t*2.12)+.08*sin(t*4.7),boost=clamp(g.h/54);
     function set(param,value,lag=.11){if(param)param.setTargetAtTime(value,c.currentTime,lag)}
+    const f=g.fall;
+    const wash=f?.wash||0,blast=f?.foam||0;
+    const yaw=f?.roll||0;
+    set(this.medium.frequency,20300*exp(-3.52*dip),dip>.13?.029:.095);
+    set(this.tumble.level,dip*(.41+.44*wash+.14*cos(t*12.))+.74*blast+.16*clamp((f?.load||0)/94),.041);
+    set(this.tumble.hz,156+186*blast+66*sin(t*6.1)+86*dip,.048);
+    set(this.tumble.pan,clamp(.68*sin(yaw*1.41)-.23*blast,-1,1),.037);
+    set(this.fizz.level,.121*dip*(.7+.31*sin(t*27))+.142*blast,.029);
+    set(this.fizz.hz,548+648*blast+204*cos(t*11.4),.026);
+    set(this.fizz.pan,.62*cos(yaw*1.81),.067);
     set(this.roll.level,.54+.24*w+.25*boost+.38*barrel+dip*.53);
     set(this.roll.hz,126+68*w+66*barrel);
     set(this.tide.level,.129+.078*w+.19*barrel+.37*dip);
@@ -3702,14 +4228,14 @@ class BreakSound{
     set(this.rail.pan,clamp((g.jetR-g.jetL)*.73-g.bank*.42-.31*g.slip,-.94,.94));
     set(this.splash.level,(.09+.112*w+.07*turn+.17*g.threat+.185*g.slam+.054*abs(g.jetR-g.jetL))*(.31+.7*barrel)*(1-.9*dip),.085);
     set(this.splash.rate,.87+.15*sin(t*.73)+.14*turn);
-    set(this.echo.gain,.21*barrel+.18*dip)
+    set(this.echo.gain,.21*barrel+.24*dip)
   }
-  hit(){
+  hit(crush=0){
     if(!this.ctx||!this.enabled)return;
     const c=this.ctx,t=c.currentTime;
     const osc=c.createOscillator(),v=c.createGain();
     osc.type='sine';osc.frequency.setValueAtTime(98,t);osc.frequency.exponentialRampToValueAtTime(31,t+.54);
-    v.gain.setValueAtTime(0,t);v.gain.linearRampToValueAtTime(.34,t+.047);
+    v.gain.setValueAtTime(0,t);v.gain.linearRampToValueAtTime(.26+.117*crush,t+.047);
     v.gain.exponentialRampToValueAtTime(.001,t+.77);
     osc.connect(v).connect(this.master);osc.start();osc.stop(t+.8)
   }
@@ -3821,7 +4347,7 @@ try{
   }
 }catch{}
 function savePrefs(){try{localStorage.setItem(storageKey,JSON.stringify(prefs))}catch{}}
-let g=newRide(-1),state='home',panel='',view=prefs.camera,crashTime=0,
+let g=newRide(-1),state='home',panel='',view=prefs.camera,
     acc=0,noticeTime=0,lastFrame=0,lastHud=0,prevFocus=null,disrupted=false;
 let isTouch=navigator.maxTouchPoints>0||matchMedia('(pointer:coarse)').matches;
 body.classList.toggle('touch',isTouch);
@@ -3872,23 +4398,23 @@ function inputState(){
 function begin(){
   clearControl();clearPanel(false);body.classList.remove('clean');
   g=newRide(prefs.mode,Math.random()*18+.2);switchScreen('play');
-  view=prefs.camera;noticeTime=0;crashTime=0;acc=0;lastFrame=performance.now();
+  view=prefs.camera;noticeTime=0;acc=0;lastFrame=performance.now();
   $('notice').style.opacity=0;$('hint').style.opacity=1;
   sound.unlock();updateHud();doc.activeElement?.blur()
 }
 function home(){
   clearPanel(false);clearControl();body.classList.remove('clean');switchScreen('home');
-  selectMode(prefs.mode);g=newRide(-1);titleMotion(g,.1);acc=0;crashTime=0;
+  selectMode(prefs.mode);g=newRide(-1);titleMotion(g,.1);acc=0;
   sound.volume(false)
 }
 function pause(){
-  if(state!=='play')return;
+  if(state!=='play'&&state!=='crash')return;
   switchScreen('pause');clearControl();body.classList.remove('clean');sound.volume(false);
   openPanel('pause')
 }
 function unpause(){
   if(state!=='pause')return;
-  clearPanel(false);clearControl();switchScreen('play');lastFrame=performance.now();acc=0;sound.unlock();
+  clearPanel(false);clearControl();switchScreen(g.fall?'crash':'play');lastFrame=performance.now();acc=0;sound.unlock();
   doc.activeElement?.blur()
 }
 function finish(){
@@ -4066,6 +4592,7 @@ doc.addEventListener('keydown',e=>{
     if((k==='Enter'||k==='Space')&&!e.repeat&&doc.activeElement.tagName!=='BUTTON'){e.preventDefault();begin()}
     return
   }
+  if(state==='crash'&&!e.repeat&&(k==='Escape'||k==='KeyP')){pause();return}
   if(state!=='play')return;
   if(['ArrowUp','ArrowRight','ArrowLeft','ArrowDown','Space','KeyW','KeyA','KeyS','KeyD'].includes(k)){
     e.preventDefault();keys.add(k);return
@@ -4112,17 +4639,21 @@ function loop(now){
     const input=inputState();acc+=min(dt,.12);tune(dt);
     while(acc>=STEP&&state==='play'){
       rideStep(g,input,STEP,note);acc-=STEP;
-      if(g.reason){
-        switchScreen('crash');clearControl();crashTime=0;sound.hit()
+      if(g.fall){
+        switchScreen('crash');clearControl();sound.hit(g.fall.crush)
       }
     }
     noticeTime-=dt;
     if(now-lastHud>30){updateHud();lastHud=now}
   }else if(state==='crash'){
-    crashTime+=min(.08,dt);g.clock+=min(.08,dt);
-    if(crashTime>=1.18)finish()
+    acc+=min(dt,.12);tune(dt);
+    while(acc>=STEP&&state==='crash'){
+      stepFall(g,STEP,note);acc-=STEP;
+      if(!g.fall){switchScreen('play');clearControl();updateHud()}
+      else if(g.fall.done)finish()
+    }
   }
-  const dip=state==='crash'?smooth(0,.76,crashTime):0;
+  const dip=g.fall?.dip||g.bubble;
   sound.update(g,!doc.hidden&&(state==='play'||state==='crash'),dip);
   if(!panel||gfx.dirty||loop.prev!==panel||loop.view!==view){
     render(g,g.mode<0?0:view,dip);
